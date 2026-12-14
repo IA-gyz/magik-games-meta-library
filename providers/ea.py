@@ -92,6 +92,12 @@ def ea(options, cancel, progress, *, io):
     offers = list(
         dict.fromkeys((e["originOfferId"] for e in entries if e.get("originOfferId")))
     )
+    # One entitlement lookup per offer instead of rescanning every entry per offer.
+    entries_by_offer = {}
+    for entitlement in entries:
+        offer_id = entitlement.get("originOfferId")
+        if offer_id:
+            entries_by_offer.setdefault(offer_id, []).append(entitlement)
     rows = []
     for offset in range(0, len(offers), 50):
         if cancel.is_set():
@@ -109,7 +115,7 @@ def ea(options, cancel, progress, *, io):
         for ident in ids:
             p = products.get(ident) or {}
             b = p.get("baseItem") or {}
-            ent = [e for e in entries if e.get("originOfferId") == ident]
+            ent = entries_by_offer.get(ident, [])
             rows.append(
                 game(
                     "EA",

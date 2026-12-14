@@ -1,8 +1,10 @@
-from database_connections import ConnectionPanel
 """Main window composition and user actions."""
+
+from database_connections import ConnectionPanel
 
 import html
 import json
+import re
 import threading
 from PySide6.QtCore import Qt, QSettings, QSize, QTimer, QItemSelectionModel
 from PySide6.QtGui import QAction
@@ -64,7 +66,7 @@ from catalog_model import COLUMNS, display, Model, Filter
 from source_dialog import Sources
 from sync_worker import Worker
 from report_dialogs import show_prepared_report
-from settings_store import read_json_setting, write_json_setting
+from settings_store import read_json_setting, secure_settings_file, write_json_setting
 from ui_actions import action_button
 
 ROOT = data_root()
@@ -77,6 +79,7 @@ class Window(QMainWindow):
         self.resize(1560, 950)
         self.appearance = appearance()
         self.settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        secure_settings_file(self.settings)
         self.db = Database(ROOT / "library.sqlite3")
         self.catalog_loads = CatalogLoads(self.db, self)
         self.catalog_loads.loaded.connect(self.apply_catalog)
@@ -93,8 +96,9 @@ class Window(QMainWindow):
         self.operation_result = None
         self.closing = False
         self.options = normalize_options(self.read_setting("options", {}))
+        self.dropped_overrides = []
         self.launch_overrides = normalize_overrides(
-            self.read_setting("launch_overrides", {})
+            self.read_setting("launch_overrides", {}), self.dropped_overrides
         )
         self.launch_links = normalize_links(self.read_setting("launch_links", {}))
         self.installation_snapshot = {}
@@ -390,7 +394,12 @@ class Window(QMainWindow):
         self.progress.hide()
         layout.addWidget(self.progress)
         self.table.selectionModel().currentRowChanged.connect(self.select)
-        self.search.textChanged.connect(self.apply_filters)
+        # Debounce typing: every keystroke otherwise re-filters the whole catalog.
+        self.search_debounce = QTimer(self)
+        self.search_debounce.setSingleShot(True)
+        self.search_debounce.setInterval(200)
+        self.search_debounce.timeout.connect(self.apply_filters)
+        self.search.textChanged.connect(lambda: self.search_debounce.start())
         self.played.currentIndexChanged.connect(self.apply_filters)
         self.score.valueChanged.connect(self.apply_filters)
         self.current.toggled.connect(self.apply_filters)
@@ -416,6 +425,13 @@ class Window(QMainWindow):
         self.quota_timer.setInterval(30000)
         self.quota_timer.timeout.connect(self.resume_opencritic_queue)
         self.quota_timer.start()
+        if self.dropped_overrides:
+            self.launches.log(
+                "Some saved launch setups could not be read and were removed: "
+                + ", ".join(sorted(self.dropped_overrides))
+                + ". Open Launch setup for those games to configure them again.",
+                Severity.WARNING,
+            )
 
     def read_setting(self, key, fallback):
         return read_json_setting(self.settings, key, fallback)
@@ -443,12 +459,15 @@ class Window(QMainWindow):
     def sources(self):
         self.connections.pause()
         d = Sources(self.options, self)
-        if d.exec():
+        accepted = d.exec()
+        d.deleteLater()
+        if accepted:
             self.options.update(d.values())
             self.connections.set_options(self.options)
             saved = dict(self.options)
             write_json_setting(self.settings, "options", saved)
             self.settings.sync()
+            secure_settings_file(self.settings)
         QTimer.singleShot(0, self.connections.refresh)
 
     def start(self, mode, **kwargs):
@@ -554,7 +573,7 @@ class Window(QMainWindow):
         self.installation_snapshot = data["installations"]
         self.store_copy_groups = data.get("copies", [])
         rows = data["rows"]
-        self.model.load(rows)
+        self.model.load(rows, data.get("prep"))
         for key, pick in self.facets.items():
             pick.set_options(data["facets"][key])
         self.apply_filters()
@@ -741,6 +760,7 @@ class Window(QMainWindow):
         close.rejected.connect(dialog.reject)
         layout.addWidget(close)
         dialog.exec()
+        dialog.deleteLater()
 
     def set_column(self, col, visible):
         self.table.setColumnHidden(col, not visible)
@@ -833,7 +853,7 @@ class Window(QMainWindow):
             label + ": " + display(row.get(key), key) for key, label in COLUMNS
         )
         description = html.unescape(
-            __import__("re").sub("<[^>]+>", " ", row.get("description") or "")
+            re.sub("<[^>]+>", " ", row.get("description") or "")
         )
         text += (
             "\n\nA dash means the information was not supplied or could not be found.\n\nInstallation details:\n"
@@ -873,10 +893,13 @@ class Window(QMainWindow):
 
     def installation_settings(self):
         dialog = InstallationSettings(self.options, self)
-        if dialog.exec():
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if accepted:
             self.options.update(dialog.values())
             write_json_setting(self.settings, "options", self.options)
             self.settings.sync()
+            secure_settings_file(self.settings)
             self.start("scan")
 
     def installation_report(self):
@@ -923,7 +946,9 @@ class Window(QMainWindow):
             return
         key = row["store"] + "|" + row["id"]
         dialog = LaunchOverride(row["title"], self.launch_overrides.get(key, {}), self)
-        if dialog.exec():
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if accepted:
             if dialog.value["program"]:
                 self.launch_overrides[key] = dialog.value
             else:
@@ -969,7 +994,9 @@ class Window(QMainWindow):
         if not row:
             return
         dialog = DateAddedDialog(row["title"], row.get("date_added"), self)
-        if not dialog.exec():
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if not accepted:
             return
         if not self.db.set_manual_date(row["store"], row["id"], dialog.value):
             return
@@ -1042,7 +1069,9 @@ class Window(QMainWindow):
     def edit_advanced_filters(self):
         from advanced_filters import create_dialog
         dialog = create_dialog(self.advanced_filters, self)
-        if dialog.exec() == QDialog.Accepted:
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if accepted == QDialog.Accepted:
             self.advanced_filters = dialog.values()
             self.apply_filters()
 
@@ -1067,7 +1096,9 @@ class Window(QMainWindow):
             self.statusBar().showMessage("Select one or more games first. Use Ctrl or Shift to select several.")
             return
         dialog = FetchSelected(len(keys), self.options, self)
-        if dialog.exec() == QDialog.Accepted and dialog.sources():
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if accepted == QDialog.Accepted and dialog.sources():
             self.start("selected", selected=keys, sources=dialog.sources(), force=dialog.force.isChecked())
 
     def review_metadata_match(self):
@@ -1079,7 +1110,9 @@ class Window(QMainWindow):
             return
         from metadata_review import MatchReview, save_matches
         dialog = MatchReview(row, self)
-        if dialog.exec() == QDialog.Accepted:
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if accepted == QDialog.Accepted:
             save_matches(self.db, row, dialog.values())
             self.reload()
             self.statusBar().showMessage("Lookup titles saved. Fetch selected details to request corrected matches.")
@@ -1109,11 +1142,13 @@ class Window(QMainWindow):
         link.setEnabled(self.link_button.isEnabled())
         link.triggered.connect(self.link_lutris)
         added = menu.addAction("Set date added to library…")
+        added.setEnabled(not self.activity_busy())
         added.triggered.connect(self.set_date_added)
         rescan = menu.addAction("Rescan installations")
         rescan.setEnabled(not self.activity_busy())
         rescan.triggered.connect(lambda: self.start("scan"))
         menu.exec(view.viewport().mapToGlobal(pos))
+        menu.deleteLater()
 
     def acquisition_report(self):
         self.begin_local_task("acquisition")
@@ -1167,7 +1202,9 @@ class Window(QMainWindow):
             buttons.accepted.connect(dialog.accept)
             buttons.rejected.connect(dialog.reject)
             form.addRow(buttons)
-            if dialog.exec() and not self.import_cancel.is_set():
+            accepted = dialog.exec()
+            dialog.deleteLater()
+            if accepted and not self.import_cancel.is_set():
                 self.statusBar().showMessage("Checking and saving imported games…")
                 self.run_import(payload=value, store=store.currentText())
                 return

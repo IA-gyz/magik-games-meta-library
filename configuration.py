@@ -85,7 +85,9 @@ def override_values(value):
     return {"program": program, "args": args[:], "cwd": cwd, "env": env.copy()}
 
 
-def normalize_overrides(value):
+def normalize_overrides(value, dropped=None):
+    # Invalid overrides are dropped (keeping them would crash later); when a list
+    # is supplied, its keys are reported so callers can warn instead of failing silently.
     if not isinstance(value, dict):
         return {}
     result = {}
@@ -95,5 +97,7 @@ def normalize_overrides(value):
         try:
             result[key] = override_values(override)
         except ValueError:
+            if dropped is not None:
+                dropped.append(key)
             continue
     return result

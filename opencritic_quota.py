@@ -15,10 +15,24 @@ from web_sessions import auth_dir, atomic_json
 
 LOCK = threading.RLock()
 RESERVE = 2
+VERIFY_TTL_SECONDS = 600
 
 
 class QuotaPaused(Exception):
     pass
+
+
+def verification_pending(state, now):
+    """True while a reset verification is still fresh.
+
+    The marker is a unix timestamp; a value older than VERIFY_TTL_SECONDS (or a
+    legacy boolean written by an older version) no longer blocks requests, so a
+    crash between setting the flag and observing headers cannot deadlock the quota.
+    """
+    pending = state.get('verification_pending')
+    if not pending or isinstance(pending, bool) or not isinstance(pending, (int, float)):
+        return False
+    return now - pending <= VERIFY_TTL_SECONDS
 
 
 def parse_headers(headers, now=None):
@@ -120,14 +134,15 @@ class Quota:
             if state.get('blocked_until', 0) > now:
                 raise QuotaPaused('OpenCritic is waiting after a rate-limit response.')
             buckets = state.get('buckets', {})
-            if state.get('verification_pending'):
+            if verification_pending(state, now):
                 raise QuotaPaused('OpenCritic needs fresh quota headers after reset before more calls can be sent.')
+            state.pop('verification_pending', None)
             blocked = [b for b in buckets.values() if b.get('remaining', 0) < RESERVE + count]
             if blocked:
                 # After a reported reset, one useful request can verify the new balance.
                 expired = all(b.get('reset_at', float('inf')) <= now for b in blocked)
-                if expired and count == 1 and not state.get('verification_pending'):
-                    state['verification_pending'] = True
+                if expired and count == 1:
+                    state['verification_pending'] = now
                 else:
                     raise QuotaPaused('OpenCritic paused to preserve the remaining allowance. Waiting for the reported quota reset or fresh quota information.')
             if count == 1:
@@ -153,18 +168,19 @@ class Quota:
 
     def enqueue(self, rows, for_budget=False):
         with self.state() as state:
+            now = time.time()
             existing = [tuple(v) for v in state.get('queue', [])]
             existing.extend((r['store'], str(r['id'])) for r in rows)
             state['queue'] = [list(v) for v in dict.fromkeys(existing)]
             buckets = list(state.get('buckets', {}).values())
-            if for_budget and buckets and all(b.get('remaining', 0) >= RESERVE + 2 for b in buckets) and not state.get('verification_pending'):
-                state['queue_after'] = max(time.time() + 60, state.get('blocked_until', 0))
+            if for_budget and buckets and all(b.get('remaining', 0) >= RESERVE + 2 for b in buckets) and not verification_pending(state, now):
+                state['queue_after'] = max(now + 60, state.get('blocked_until', 0))
                 return
             blocked = [b for b in buckets if b.get('remaining', 0) < RESERVE + 2]
             resets = [b.get('reset_at') for b in blocked]
-            if state.get('blocked_until', 0) > time.time():
+            if state.get('blocked_until', 0) > now:
                 resets.append(state['blocked_until'])
-            state['queue_after'] = max(resets) if resets and all(resets) and not state.get('verification_pending') else None
+            state['queue_after'] = max(resets) if resets and all(resets) and not verification_pending(state, now) else None
 
     def completed(self, row):
         with self.state() as state:

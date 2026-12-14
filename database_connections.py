@@ -10,7 +10,7 @@ from connection_checks import ConnectionResult
 from connection_status import StoreConnections
 from extra_metadata import Clients, missing_credentials, network
 from metacritic import fetch_page, parse_page
-from opencritic_quota import describe as describe_quota, QuotaPaused
+from opencritic_quota import describe as describe_quota, QuotaPaused, verification_pending
 
 SOURCES = ("Metacritic", "IGDB", "ProtonDB", "SteamGridDB", "OpenCritic")
 
@@ -75,7 +75,7 @@ def probe_database(name, options, cancel, call=None, page=None):
                 state = client.quota.snapshot()
                 import time
                 if state.get("checked", 0) > time.time() - 3600:
-                    blocked = client.quota.blocked(state, time.time()) or state.get("blocked_until", 0) > time.time() or state.get("verification_pending") or state.get("access_ok") is not True
+                    blocked = client.quota.blocked(state, time.time()) or state.get("blocked_until", 0) > time.time() or verification_pending(state, time.time()) or state.get("access_ok") is not True
                     return ConnectionResult(name, "attention" if blocked else "connected", "Using the recent quota observation; no new check request was sent.\n\n" + describe_quota(state), checked, 3600)
             value = client.get(
                 "https://opencritic-api.p.rapidapi.com/game/463",

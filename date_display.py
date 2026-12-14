@@ -4,8 +4,38 @@ import re
 from datetime import datetime,timezone
 MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
 DATE_FIELDS={'release','last_played','updated','date_added','mc_release','mc_checked'}
-DATE_FIELDS |= {source+'_checked' for source in ('igdb','protondb','steamgriddb','opencritic')}
+DATE_FIELDS |= {source+'_checked' for source in ('igdb','protondb','steamgriddb','opencritic','hltb')}
+MONTH_NAMES={name.casefold():number for number,name in enumerate(MONTHS,1)}
+MONTH_NAMES.update({name.casefold():number for number,name in enumerate(['January','February','March','April','May','June','July','August','September','October','November','December'],1)})
 REPORT_FIELDS=DATE_FIELDS|{'time','retry_after','expires_at','timestamp','grantDate','acquisitionDate','purchaseDate','datePurchased','createdAt','claimedAt','grantedAt','date'}
+
+def parse_text_date(text):
+    """Locale-independent '28 Feb, 2020' / 'February 28 2020' / 'Oct 2020' parsing.
+
+    strptime's %b/%B follow the C library locale, which Qt sets from the
+    environment at startup; store dates are always English, so month names are
+    matched against an explicit map instead.
+    """
+    match=re.fullmatch(r'(\d{1,2})\s+([A-Za-z]{3,9})\s*,?\s+(\d{4})',text)
+    if match:
+        day,month,year=match.groups()
+        number=MONTH_NAMES.get(month.casefold())
+        if number:
+            try:return datetime(int(year),number,int(day)),'day'
+            except ValueError:return None
+    match=re.fullmatch(r'([A-Za-z]{3,9})\s+(\d{1,2})\s*,?\s+(\d{4})',text)
+    if match:
+        month,day,year=match.groups()
+        number=MONTH_NAMES.get(month.casefold())
+        if number:
+            try:return datetime(int(year),number,int(day)),'day'
+            except ValueError:return None
+    match=re.fullmatch(r'([A-Za-z]{3,9})\s+(\d{4})',text)
+    if match:
+        month,year=match.groups()
+        number=MONTH_NAMES.get(month.casefold())
+        if number:return datetime(int(year),number,1),'month'
+    return None
 
 def parse_date(value):
     if value is None or value=='' or isinstance(value,bool):return None
@@ -19,10 +49,7 @@ def parse_date(value):
                 try:return datetime.fromisoformat(text.replace('Z','+00:00')),'datetime'
                 except ValueError:pass
                 # Store release dates can already be human-readable, with partial precision.
-                for fmt,precision in [('%d %b, %Y','day'),('%b %d, %Y','day'),('%d %B, %Y','day'),('%B %d, %Y','day'),('%d %b %Y','day'),('%b %Y','month'),('%B %Y','month')]:
-                    try:return datetime.strptime(text,fmt),precision
-                    except ValueError:pass
-                return None
+                return parse_text_date(text)
             value=float(text)
         if isinstance(value,(int,float)):
             if not math.isfinite(value) or value<=0:return None

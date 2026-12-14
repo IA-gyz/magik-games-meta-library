@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt, QAbstractTableModel, QSortFilterProxyModel
 from PySide6.QtWidgets import QApplication
 from date_display import DATE_FIELDS, friendly_date, date_sort_key
 from visuals import store_background, is_installed, installed_icon
-from browsing import matches
+from browsing import matches, prepare_row
 from unknown_style import unknown_color
 
 
@@ -91,12 +91,31 @@ class Model(QAbstractTableModel):
     def __init__(self):
         super().__init__()
         self.rows = []
+        self.prep = []
         self.installed_marker = installed_icon()
+        self._color_cache = {}
 
-    def load(self, rows):
+    def load(self, rows, prep=None):
         self.beginResetModel()
         self.rows = rows
+        self.prep = prep if prep is not None else [prepare_row(row) for row in rows]
         self.endResetModel()
+
+    def cell_colors(self, store):
+        """Row background and unknown-text colour per store.
+
+        Both need QColor construction plus luminance math on every cell of
+        every repaint; cache them per store and base palette colour."""
+        palette = QApplication.palette()
+        key = (store, palette.base().color().getRgb())
+        cached = self._color_cache.get(key)
+        if cached is None:
+            background = store_background(store, palette)
+            cached = (background, unknown_color(background))
+            if len(self._color_cache) >= 6:
+                self._color_cache.clear()
+            self._color_cache[key] = cached
+        return cached
 
     def rowCount(self, parent=None):
         return 0 if parent and parent.isValid() else len(self.rows)
@@ -117,25 +136,22 @@ class Model(QAbstractTableModel):
         if not index.isValid():
             return None
         key = COLUMNS[index.column()][0]
-        value = self.rows[index.row()].get(key)
+        row = self.rows[index.row()]
+        value = row.get(key)
         if role == Qt.DisplayRole:
             return display(value, key)
         if role == Qt.TextAlignmentRole and key != "title":
             return Qt.AlignCenter
-        if role == Qt.ForegroundRole and display(value, key) == "—":
-            return unknown_color(
-                store_background(
-                    self.rows[index.row()].get("store"), QApplication.palette()
-                )
-            )
+        if role == Qt.ForegroundRole:
+            if display(value, key) != "—":
+                return None
+            return self.cell_colors(row.get("store"))[1]
         if role == Qt.BackgroundRole:
-            return store_background(
-                self.rows[index.row()].get("store"), QApplication.palette()
-            )
+            return self.cell_colors(row.get("store"))[0]
         if (
             role == Qt.DecorationRole
             and key == "title"
-            and is_installed(self.rows[index.row()])
+            and is_installed(row)
         ):
             return self.installed_marker
         if role == Qt.UserRole:
@@ -145,7 +161,7 @@ class Model(QAbstractTableModel):
         if role == Qt.ToolTipRole:
             return display(value, key) + (
                 " — Installed on this system"
-                if key == "title" and is_installed(self.rows[index.row()])
+                if key == "title" and is_installed(row)
                 else ""
             )
 
@@ -157,7 +173,13 @@ class Filter(QSortFilterProxyModel):
         self.setSortRole(Qt.UserRole)
 
     def filterAcceptsRow(self, n, parent):
-        return matches(self.sourceModel().rows[n], self.filters)
+        source = self.sourceModel()
+        prep = getattr(source, "prep", None)
+        return matches(
+            source.rows[n],
+            self.filters,
+            prep[n] if prep is not None and n < len(prep) else None,
+        )
 
     def lessThan(self, a, b):
         av = self.sourceModel().data(a, Qt.UserRole)

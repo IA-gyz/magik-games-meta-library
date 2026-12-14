@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from catalog_data import clean, account_added
@@ -28,8 +29,16 @@ class Database:
             )
         os.chmod(self.path, 0o600)
 
+    @contextmanager
     def connect(self):
-        return sqlite3.connect(self.path, timeout=30)
+        # `with conn:` alone is a transaction scope, not a close; without this
+        # wrapper connections stay open until the garbage collector runs.
+        connection = sqlite3.connect(self.path, timeout=30)
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def installations(self):
         with self.connect() as db:

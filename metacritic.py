@@ -184,7 +184,18 @@ def run_metacritic(db, cancel, progress, changed, fetch=fetch_page, rows=None, f
         paused = connection.execute(
             "SELECT payload FROM local_state WHERE name='metacritic_pause'"
         ).fetchone()
-    if paused and datetime.fromisoformat(json.loads(paused[0])) > now:
+    pause_active = False
+    if paused:
+        # Corrupt pause state must not abort the run; treat it as not paused.
+        try:
+            until = datetime.fromisoformat(json.loads(paused[0]))
+        except (ValueError, TypeError):
+            until = None
+        if until is not None:
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            pause_active = until > now
+    if pause_active:
         return [
             LogEntry(
                 "Metacritic is waiting after an access refusal or request limit. Try again tomorrow.",
@@ -195,8 +206,8 @@ def run_metacritic(db, cancel, progress, changed, fetch=fetch_page, rows=None, f
     for i, row in enumerate(rows):
         if cancel.is_set():
             raise Cancelled()
-        previous = (row.get("raw") or {}).get("metacritic", {})
-        lookup_title = (row.get("raw") or {}).get("metadata_matches", {}).get("Metacritic") or row["title"]
+        previous = (row.get("raw") or {}).get("metacritic") or {}
+        lookup_title = ((row.get("raw") or {}).get("metadata_matches") or {}).get("Metacritic") or row["title"]
         try:
             if (
                 not force
@@ -252,22 +263,23 @@ def run_metacritic(db, cancel, progress, changed, fetch=fetch_page, rows=None, f
                         "INSERT OR REPLACE INTO local_state VALUES (?,?)",
                         (
                             "metacritic_pause",
-                            json.dumps((now + timedelta(days=1)).isoformat()),
+                            json.dumps((datetime.now(timezone.utc) + timedelta(days=1)).isoformat()),
                         ),
                     )
                 break
+        stamp = datetime.now(timezone.utc)
         patch.update(
             store=row["store"],
             id=row["id"],
             title=title,
             mc_status=outcome,
-            mc_checked=now.isoformat(timespec="seconds"),
+            mc_checked=stamp.isoformat(timespec="seconds"),
         )
         patch["raw"] = {
             "metacritic": {
                 "title": title,
                 "lookup_title": lookup_title,
-                "retry_at": (now + timedelta(days=delay)).isoformat(),
+                "retry_at": (stamp + timedelta(days=delay)).isoformat(),
                 "outcome": outcome,
                 "data": data,
                 "platform": "PC" if data else None,

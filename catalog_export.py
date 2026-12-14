@@ -12,6 +12,17 @@ NAMES_FORMAT = "magik-library-names-v1"
 NAMES_DATES_FORMAT = "magik-library-names-dates-v1"
 SCOPES = ("all", "names", "names_dates")
 REDUCED_FIELDS = {"names": ["title"], "names_dates": ["title", "date_added"]}
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_cell(value):
+    """Neutralise spreadsheet formula injection (CWE-1236): a store-supplied
+    or user-edited value starting with =, +, -, @, TAB or CR would otherwise
+    become a formula or DDE prompt when the CSV is opened in a spreadsheet.
+    JSON export is untouched; only CSV text cells are prefixed."""
+    if isinstance(value, str) and value.startswith(FORMULA_PREFIXES):
+        return "'" + value
+    return value
 
 
 def export_catalog(path, rows, file_format="json", *, scope="all", check_cancel=None):
@@ -47,9 +58,7 @@ def export_catalog(path, rows, file_format="json", *, scope="all", check_cancel=
                 for row in reduced:
                     check()
                     writer.writerow(
-                        row
-                        if scope != "all"
-                        else {key: row.get(key) for key in FIELDS}
+                        {key: csv_cell(row.get(key)) for key in fields}
                     )
             else:
                 if scope == "names":

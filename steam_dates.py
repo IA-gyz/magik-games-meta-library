@@ -97,7 +97,7 @@ def next_license_page(text,current_url):
         candidates.append((int(offset),urlunsplit(('https','store.steampowered.com','/account/licenses/',urlencode(query),''))))
     return min(candidates,key=lambda item:item[0])[1] if candidates else None
 
-def fetch_license_page(options,expected_id,cancel=None,progress=None,diagnostics=None):
+def fetch_license_page(options,expected_id,cancel=None,progress=None,diagnostics=None,allow_empty=False):
     from connectors import Cancelled
     imported=options.get('steam_licenses_html','').strip()
     url=STEAM_LICENSES
@@ -119,7 +119,9 @@ def fetch_license_page(options,expected_id,cancel=None,progress=None,diagnostics
         page_ids=set(re.findall(r"g_steamID\s*=\s*['\"](\d{17})['\"]",text))
         if page_ids and str(expected_id) not in page_ids:raise SessionError('Steam license page belongs to a different account.')
         page=parse_licenses(text)
-        if not page:raise SessionError('No dated Steam licenses found on a requested page; no partial date history was applied.')
+        if not page:
+            if allow_empty:break  # Verification: a valid session on an account without licenses.
+            raise SessionError('No dated Steam licenses found on a requested page; no partial date history was applied.')
         signature=json.dumps(page,sort_keys=True)
         if signature in seen_pages:raise SessionError('Steam repeated a license page; no partial date history was applied.')
         seen_pages.add(signature);seen_urls.add(url);licenses.extend(page);details['license_pages']+=1

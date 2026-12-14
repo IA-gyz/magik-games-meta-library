@@ -229,6 +229,17 @@ class Worker(QThread):
                 )
             )
             self.complete(events)
+        except BaseException as exc:
+            # Never leave the UI without a result: an escaped BaseException would
+            # otherwise stall connection checks until the next timer tick.
+            events.append(
+                LogEntry(
+                    "The operation could not finish. Technical error: "
+                    + type(exc).__name__,
+                    Severity.ERROR,
+                )
+            )
+            self.complete(events)
 
         finally:
             if self.cancel.is_set() and self.mode in ("extra", "selected") and self.options.get("opencritic_api_key"):

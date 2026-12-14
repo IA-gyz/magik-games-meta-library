@@ -12,9 +12,18 @@ def desktop_string(value):
     return str(value).replace('\\','\\\\').replace('\n','\\n').replace('\r','\\r').replace('\t','\\t')
 
 def exec_argument(value):
+    # Escape once, in a single pass: desktop_string() below would double every
+    # backslash an Exec argument already carries.
     value=str(value).replace('%','%%')
-    for char in ('\\','"','`','$'):value=value.replace(char,'\\'+char)
-    return desktop_string('"'+value+'"')
+    out=[]
+    for char in value:
+        if char=='\\':out.append('\\\\')
+        elif char=='\n':out.append('\\n')
+        elif char=='\r':out.append('\\r')
+        elif char=='\t':out.append('\\t')
+        elif char in '"`$':out.append('\\'+char)
+        else:out.append(char)
+    return '"'+"".join(out)+'"'
 
 def register(remove=False,quiet=False,refresh=True):
     data=Path(os.environ.get('XDG_DATA_HOME',str(Path.home()/'.local/share')))

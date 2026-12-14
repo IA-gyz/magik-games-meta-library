@@ -46,14 +46,15 @@ class Launches(QObject):
             for key, value in env.items():
                 environment.insert(key, value)
             process.setProcessEnvironment(environment)
-            started, pid = process.startDetached()
-            if not started:
+            # The instance API returns a plain bool; only the static startDetached
+            # returns a (bool, pid) tuple. A detached process reports no PID here.
+            if not process.startDetached():
                 raise LaunchError("Could not start the configured game command.")
             self.log(
-                f"Launch request sent to your chosen program: {entry.get('title') or entry['record_id']} [PID {pid}]. This does not confirm the game is running.",
+                f"Launch request sent to your chosen program: {entry.get('title') or entry['record_id']}. This does not confirm the game is running.",
                 Severity.SUCCESS,
             )
-            return pid
+            return None
         args = command(entry, options)
         check_provider(args)
         # Start a new launcher process independently so closing the catalog cannot kill a game.

@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from PySide6.QtCore import QObject, QThread, Signal
-from browsing import FACETS, facet_tokens
+from browsing import FACETS, facet_tokens, prepare_row
 from installations import decorate
 from store_copies import find_copies
 
@@ -18,6 +18,7 @@ def prepare_catalog(db, links):
     }
     return {
         "rows": rows,
+        "prep": [prepare_row(row) for row in rows],
         "installations": snapshot,
         "statuses": statuses,
         "facets": facets,

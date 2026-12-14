@@ -2,6 +2,7 @@
 
 import math
 import time
+from datetime import timezone
 from email.utils import parsedate_to_datetime
 
 
@@ -18,7 +19,11 @@ def cover_retry_delay(
             requested = float(retry_after)
         except (TypeError, ValueError):
             try:
-                requested = parsedate_to_datetime(retry_after).timestamp() - (
+                parsed = parsedate_to_datetime(retry_after)
+                if parsed.tzinfo is None:
+                    # Non-RFC-compliant servers may omit the zone; assume UTC.
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                requested = parsed.timestamp() - (
                     time.time() if now is None else now
                 )
             except (ValueError, TypeError, OverflowError):

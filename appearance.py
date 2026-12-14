@@ -63,8 +63,18 @@ def blend(base, accent, amount):
     )
 
 
+_READABLE_CACHE = {}
+
+
 def readable(color, base):
     # Adjust the accent for WCAG text contrast against the actual background.
+    # The luminance loop repeats per log entry and button on every render and
+    # the same colour pairs recur, so cache results keyed by the RGB tuples.
+    key = (color.getRgb(), base.getRgb())
+    cached = _READABLE_CACHE.get(key)
+    if cached is not None:
+        return QColor(*cached)
+
     def lum(c):
         channels = [v / 255 for v in c.getRgb()[:3]]
         values = [
@@ -80,6 +90,9 @@ def readable(color, base):
         if (b + 0.05) / (a + 0.05) >= 4.5:
             break
         result = blend(result, target, 0.12)
+    if len(_READABLE_CACHE) >= 512:
+        _READABLE_CACHE.clear()
+    _READABLE_CACHE[key] = result.getRgb()
     return result
 
 
@@ -201,6 +214,7 @@ class Appearance(QObject):
         theme.currentTextChanged.connect(update)
         scheme.currentTextChanged.connect(update)
         dialog.exec()
+        dialog.deleteLater()
 
 
 def appearance():

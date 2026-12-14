@@ -1,5 +1,6 @@
 """Shared network/helper transport and error types. No provider or Qt imports."""
 
+import http.client
 import json
 import os
 import subprocess
@@ -7,6 +8,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import timezone
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Callable
@@ -59,15 +61,24 @@ def request(url, params=None, headers=None, body=None, *, timeout=30):
             else:
                 from email.utils import parsedate_to_datetime
 
-                retry_after = max(
-                    0, parsedate_to_datetime(value).timestamp() - time.time()
-                )
+                parsed = parsedate_to_datetime(value)
+                if parsed.tzinfo is None:
+                    # Non-RFC-compliant servers may omit the zone; assume UTC.
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                retry_after = max(0, parsed.timestamp() - time.time())
         except (ValueError, TypeError, AttributeError):
             pass
         raise FetchError(
             f"HTTP {e.code}", category=category, status=e.code, retry_after=retry_after
         ) from None
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        raise FetchError(
+            "Network timeout / connection error / invalid JSON response",
+            category="temporary",
+        ) from None
+    except (OSError, http.client.HTTPException):
+        # Body-phase failures (truncated responses, resets) are transient too and
+        # must stay classified so providers can retry instead of failing a whole sync.
         raise FetchError(
             "Network timeout / connection error / invalid JSON response",
             category="temporary",

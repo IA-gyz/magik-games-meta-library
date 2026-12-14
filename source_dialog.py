@@ -1,8 +1,8 @@
+"""Store connection settings and credential reveal controls."""
+
 from provider_registry import PROVIDERS, provider
 from ui_actions import action_button
 from unknown_style import UnknownTextEdit
-
-"""Store connection settings and credential reveal controls."""
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import (
     QPixmap,

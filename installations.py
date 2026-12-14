@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import xml.etree.ElementTree as ET
+from contextlib import closing
 from datetime import datetime,timezone
 from pathlib import Path
 from urllib.parse import urlencode,quote
@@ -99,7 +100,7 @@ def lutris_path(info):
         if isinstance(executable,str) and Path(executable).expanduser().is_absolute():path=executable
     return str(Path(path).expanduser()) if path else None
 
-def finish_entry(entry,previous_by_key):
+def finish_entry(entry):
     if entry.get('path') and not Path(entry['path']).is_absolute():
         entry['state']='Unknown';entry['detail']='Manager recorded a relative installation path';return entry
     entry.pop('device',None)  # Discard obsolete runtime device numbers from old snapshots.
@@ -260,7 +261,7 @@ def scan(options,previous=None,cancel=None,progress=lambda _:None,home=None):
                     entry={'key':scope+'|'+appid,'scope':scope,'store':'Steam','id':appid,'title':info.get('name',appid),
                         'provider':'Steam ('+mode+')','kind':'steam','mode':mode,'root':str(root),'library_root':str(base),
                         'path':str(path),'record_file':str(manifest),'record_id':appid,'complete':bool(int(info.get('StateFlags','0'))&4)}
-                    entries.append(finish_entry(entry,old))
+                    entries.append(finish_entry(entry))
                 except (OSError,ValueError,KeyError):
                     notes.append('Unreadable Steam manifest: '+str(manifest))
                     for cached in old.values():
@@ -282,14 +283,14 @@ def scan(options,previous=None,cancel=None,progress=lambda _:None,home=None):
                         'root':str(root),'library_root':str(anchor(path)) if path else None,'path':path,
                         'record_file':str(file),'record_id':ident,'record_format':kind,'complete':not bool(info.get('is_incomplete_install') or info.get('is_installing'))}
                     if kind=='gog' and path and (Path(path)/'.gogdl-resume').exists():entry['complete']=False
-                    entries.append(finish_entry(entry,old))
+                    entries.append(finish_entry(entry))
             except (OSError,ValueError,TypeError):scopes[scope]={'status':'error'};notes.append('Unreadable Heroic registry: '+str(file))
     for root,mode in roots['lutris']:
         check();dbpath=root/'pga.db';scope=scope_id('Lutris '+mode,root)
         if not dbpath.is_file():continue
         progress('Scanning Lutris: '+str(dbpath))
         try:
-            with sqlite3.connect(dbpath.as_uri()+'?mode=ro',uri=True,timeout=5) as db:
+            with closing(sqlite3.connect(dbpath.as_uri()+'?mode=ro',uri=True,timeout=5)) as db, db:
                 db.row_factory=sqlite3.Row
                 columns={r[1] for r in db.execute('PRAGMA table_info(games)')}
                 if not {'id','installed'}.issubset(columns):raise ValueError()
@@ -304,11 +305,11 @@ def scan(options,previous=None,cancel=None,progress=lambda _:None,home=None):
                     'title':info.get('name') or info.get('slug') or ident,'provider':'Lutris ('+mode+')','kind':'lutris','mode':mode,
                     'root':str(root),'library_root':str(anchor(path)) if path else None,'path':str(Path(path).expanduser()) if path else None,
                     'record_file':str(dbpath),'record_id':ident,'complete':True}
-                entries.append(finish_entry(entry,old))
+                entries.append(finish_entry(entry))
         except (OSError,sqlite3.Error,ValueError):scopes[scope]={'status':'error'};notes.append('Could not read Lutris database: '+str(dbpath))
     discovered=discover_prefixes(options,steam_libraries,entries,home,check,notes)
     prefix_entries,prefix_scopes=prefix_records({**options,'scan_prefix_roots':'\n'.join(discovered)},check,notes)
-    entries.extend(finish_entry(e,old) for e in prefix_entries);scopes.update(prefix_scopes)
+    entries.extend(finish_entry(e) for e in prefix_entries);scopes.update(prefix_scopes)
     # Preserve evidence on an unavailable/corrupt source instead of claiming an uninstall.
     keys={e['key'] for e in entries}
     for key,entry in old.items():
@@ -374,7 +375,7 @@ def validate(entry):
             if not current or str(Path(current.get('install_path') or current.get('path') or '').expanduser())!=entry['path'] or current.get('is_incomplete_install') or current.get('is_installing'):raise ValueError()
             if entry['record_format']=='gog' and (Path(entry['path'])/'.gogdl-resume').exists():raise ValueError()
         elif entry['kind']=='lutris':
-            with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True) as db:
+            with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db, db:
                 db.row_factory=sqlite3.Row
                 current=db.execute('SELECT * FROM games WHERE id=? AND installed=1',(ident,)).fetchone()
                 if not current or lutris_path(dict(current))!=entry['path']:raise ValueError()

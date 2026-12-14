@@ -4,6 +4,8 @@ import os
 import re
 import sqlite3
 import tempfile
+import time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -35,13 +37,20 @@ def backup(db, kind='manual', check=lambda: None):
     folder = directory(db)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
+    for stale in folder.glob('.snapshot-*'):
+        # A crash mid-backup can leave temp snapshots behind; clean only old ones.
+        try:
+            if time.time() - stale.stat().st_mtime > 3600:
+                stale.unlink()
+        except OSError:
+            pass
     stamp = datetime.now().astimezone().strftime('%Y%m%d-%H%M%S%f')
     target = folder / f'{kind}-{stamp}.sqlite3'
     handle, name = tempfile.mkstemp(prefix='.snapshot-', suffix='.sqlite3', dir=folder)
     os.close(handle)
     temporary = Path(name)
     try:
-        with db.connect() as source, sqlite3.connect(temporary) as destination:
+        with closing(sqlite3.connect(temporary)) as destination, db.connect() as source:
             source.backup(destination, pages=256, progress=lambda *args: check(), sleep=0.05)
             if destination.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                 raise ValueError('The backup did not pass its integrity check.')
@@ -76,7 +85,7 @@ def read_snapshot(path, check=lambda: None):
     if path.stat().st_size > 512 * 1024 * 1024:
         raise ValueError('The selected backup exceeds the 512 MiB restore limit.')
     try:
-        with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as source:
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as source, source:
             source.execute('PRAGMA query_only=ON')
             source.execute('BEGIN')
             source.set_progress_handler(lambda: 1 if _cancelled(check) else 0, 10000)

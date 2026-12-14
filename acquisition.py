@@ -58,6 +58,7 @@ def epic_dates(rows,options,cancel,progress,request,network=True):
     if network:
         try:
             session=read_json(root/'user.json',4*1024*1024)
+            if not isinstance(session,dict):raise DateSourceError('Selected Legendary profile has no usable session; using cache.')
             token=session.get('access_token');account=session.get('account_id')
             if not isinstance(token,str) or not token or not isinstance(account,str) or not account:raise DateSourceError('Selected Legendary profile has no usable session; using cache.')
             fresh=[];seen=set()

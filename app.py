@@ -15,8 +15,8 @@ def main():
 
     try:
         register(quiet=True, refresh=False)
-    except OSError:
-        pass  # Direct launch remains usable if desktop registration is not writable.
+    except (OSError, ValueError):
+        pass  # Direct launch remains usable even when desktop registration is impossible.
     app = QApplication(sys.argv + ["-name", APP_ID])
     app.setApplicationName(APP_ID)
     app.setApplicationDisplayName(DISPLAY_NAME)

@@ -54,7 +54,9 @@ def edit_personal(db, row, parent=None):
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
     form.addRow(buttons)
-    if dialog.exec() == QDialog.Accepted:
+    accepted = dialog.exec()
+    dialog.deleteLater()
+    if accepted == QDialog.Accepted:
         save_personal(db, row, favorite.isChecked(), tags.text())
         return True
     return False

@@ -20,7 +20,7 @@ def verify_candidate(service, options, candidate):
 
             identity = WebsiteSession("steam", staged).steam_id()
             licenses, _source = fetch_license_page(
-                {**staged, "steam_licenses_html": ""}, identity
+                {**staged, "steam_licenses_html": ""}, identity, allow_empty=True
             )
             result = {"steam_id": identity, "licenses": len(licenses)}
         verified = WebsiteSession(service, staged)

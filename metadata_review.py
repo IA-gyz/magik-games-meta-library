@@ -73,7 +73,7 @@ class MatchReview(QDialog):
             edit.setPlaceholderText(row["title"])
             self.edits[source] = edit
             form.addRow("Lookup title", edit)
-            state = raw.get("metacritic", {}) if source == "Metacritic" else raw.get("extra_metadata", {}).get(source, {})
+            state = (raw.get("metacritic") or {}) if source == "Metacritic" else ((raw.get("extra_metadata") or {}).get(source) or {})
             prefix = {"Metacritic": "mc", "OpenCritic": "oc", "SteamGridDB": "sgdb", "IGDB": "igdb", "HLTB": "hltb"}[source]
             details = QTextBrowser()
             details.setOpenExternalLinks(False)

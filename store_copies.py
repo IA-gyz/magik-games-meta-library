@@ -81,6 +81,8 @@ def choose_copy(groups, parent=None):
         show.setEnabled(bool(current and current.data(0, Qt.UserRole) and not current.parent().isHidden()))
     search.textChanged.connect(filter_groups)
     layout.addWidget(buttons)
-    if dialog.exec() == QDialog.Accepted and tree.currentItem():
+    accepted = dialog.exec()
+    dialog.deleteLater()
+    if accepted == QDialog.Accepted and tree.currentItem():
         return tree.currentItem().data(0, Qt.UserRole)
     return None

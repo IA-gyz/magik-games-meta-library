@@ -42,4 +42,6 @@ def choose_action(db, parent=None):
     browse.clicked.connect(browse_file)
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
-    return tuple(action) if dialog.exec() == QDialog.Accepted and action else None
+    accepted = dialog.exec()
+    dialog.deleteLater()
+    return tuple(action) if accepted == QDialog.Accepted and action else None

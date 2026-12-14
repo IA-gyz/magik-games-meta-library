@@ -31,6 +31,7 @@ def show_report(parent, title, content, *, technical=None, help_text=None):
     close.clicked.connect(dialog.accept)
     layout.addWidget(close)
     dialog.exec()
+    dialog.deleteLater()
 
 
 def show_prepared_report(parent, data):

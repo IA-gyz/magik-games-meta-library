@@ -1,4 +1,5 @@
 """App-owned website sessions and EA token renewal; never read browser profiles."""
+import http.client
 import http.cookiejar
 import hashlib
 import json
@@ -25,7 +26,10 @@ def atomic_json(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True,mode=0o700);os.chmod(path.parent,0o700)
     fd,temp=tempfile.mkstemp(prefix='.session-',dir=path.parent)
     try:
-        with os.fdopen(fd,'w',encoding='utf-8') as stream:json.dump(value,stream,ensure_ascii=False)
+        with os.fdopen(fd,'w',encoding='utf-8') as stream:
+            json.dump(value,stream,ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.chmod(temp,0o600);os.replace(temp,path)
     finally:
         if os.path.exists(temp):os.unlink(temp)
@@ -71,6 +75,7 @@ class WebsiteSession:
                 return body.decode('utf-8',errors='replace'),response.geturl()
         except urllib.error.HTTPError as exc:raise FetchError('Session request HTTP '+str(exc.code),status=exc.code,category='http') from None
         except (urllib.error.URLError,TimeoutError):raise SessionError('Session request timed out or could not connect.') from None
+        except (OSError,http.client.HTTPException):raise SessionError('Session request timed out or could not connect.') from None
         finally:self.save()  # Persist server-side cookie rotation, including session cookies.
     def steam_id(self):
         ids=set()

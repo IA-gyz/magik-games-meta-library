@@ -103,6 +103,10 @@ class Covers(QNetworkAccessManager):
             reply.abort()
 
     def record_failure(self, url, reply, *, invalid_image=False):
+        if len(self.failures) >= 512 and url not in self.failures:
+            # Bound the failure bookkeeping; entries are only removed on success.
+            for stale in list(self.failures)[:256]:
+                del self.failures[stale]
         attempt = self.failures.get(url, {}).get("attempt", 0) + 1
         status = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute)
         header = bytes(reply.rawHeader(b"Retry-After")).decode("ascii", errors="ignore")

@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import hashlib
 import math
 import re
+import sqlite3
 from collections import Counter
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlencode, quote
@@ -615,12 +616,22 @@ def run_extra(db, options, cancel, progress, changed, call=network, rows=None, f
         fingerprint = hashlib.sha256(
             json.dumps([options.get(k, "") for k in credential_keys]).encode()
         ).hexdigest()
-        paused = json.loads(pause[0]) if pause else {}
-        if (
-            isinstance(paused, dict)
-            and paused.get("credentials") == fingerprint
-            and datetime.fromisoformat(paused["until"]) > now
-        ):
+        try:
+            paused = json.loads(pause[0]) if pause else {}
+        except (ValueError, TypeError):
+            paused = {}
+        # Malformed or foreign pause state must not abort the run; treat it as not paused.
+        pause_active = False
+        if isinstance(paused, dict) and paused.get("credentials") == fingerprint:
+            try:
+                until = datetime.fromisoformat(paused.get("until"))
+            except (ValueError, TypeError):
+                until = None
+            if until is not None:
+                if until.tzinfo is None:
+                    until = until.replace(tzinfo=timezone.utc)
+                pause_active = until > now
+        if pause_active:
             events.append(
                 LogEntry(
                     source
@@ -639,14 +650,14 @@ def run_extra(db, options, cancel, progress, changed, call=network, rows=None, f
         for i, row in enumerate(rows):
             if cancel.is_set():
                 raise Cancelled()
-            lookup_title = (row.get("raw") or {}).get("metadata_matches", {}).get(source) or row["title"]
+            lookup_title = ((row.get("raw") or {}).get("metadata_matches") or {}).get(source) or row["title"]
             key = (
                 steam_id(row) if source in ("ProtonDB", "SteamGridDB") else None,
                 title_key(lookup_title),
                 str(row.get("release")),
                 fingerprint,
             )
-            previous = (row.get("raw") or {}).get("extra_metadata", {}).get(source, {})
+            previous = ((row.get("raw") or {}).get("extra_metadata") or {}).get(source) or {}
             try:
                 if (
                     not force
@@ -668,6 +679,7 @@ def run_extra(db, options, cancel, progress, changed, call=network, rows=None, f
             request_progress()
             requests_before = clients.requests
             cached = key in cache
+            replayed = False
             patch = {}
             details = {}
             outcome = "Saved"
@@ -677,6 +689,7 @@ def run_extra(db, options, cancel, progress, changed, call=network, rows=None, f
                 if cached:
                     value = cache[key]
                     if isinstance(value, Exception):
+                        replayed = True
                         raise value
                     patch, details = value
                     patch = patch.copy()
@@ -712,7 +725,10 @@ def run_extra(db, options, cancel, progress, changed, call=network, rows=None, f
                 cache[key] = exc
                 counts["unavailable"] += 1
                 wait = 1
-                failures = failures + 1 if isinstance(exc, FetchError) else 0
+                # Replaying a cached exception is not a new request; do not count it
+                # toward the consecutive-failure stop threshold.
+                if not replayed:
+                    failures = failures + 1 if isinstance(exc, FetchError) else 0
                 outcome = (
                     str(exc)
                     if isinstance(exc, (FetchError, ValueError))
@@ -734,7 +750,7 @@ def run_extra(db, options, cancel, progress, changed, call=network, rows=None, f
                                 json.dumps(
                                     {
                                         "until": (
-                                            now + timedelta(seconds=delay)
+                                            datetime.now(timezone.utc) + timedelta(seconds=delay)
                                         ).isoformat(),
                                         "credentials": fingerprint,
                                     }
@@ -747,6 +763,7 @@ def run_extra(db, options, cancel, progress, changed, call=network, rows=None, f
                 cover = patch.get("sgdb_grid") or patch.get("igdb_cover")
                 if cover:
                     patch["cover"] = cover
+            stamp = datetime.now(timezone.utc)
             state = {
                 **previous,
                 **details,
@@ -754,20 +771,32 @@ def run_extra(db, options, cancel, progress, changed, call=network, rows=None, f
                 "lookup_title": lookup_title,
                 "lookup": list(key),
                 "outcome": outcome,
-                "retry_at": (now + timedelta(days=wait)).isoformat(),
+                "retry_at": (stamp + timedelta(days=wait)).isoformat(),
             }
-            raw = {**(row.get("raw") or {}).get("extra_metadata", {}), source: state}
+            raw = {**((row.get("raw") or {}).get("extra_metadata") or {}), source: state}
             patch.update(
                 store=row["store"],
                 id=row["id"],
                 title=row["title"],
                 raw={"extra_metadata": raw},
                 **{
-                    prefix + "_checked": now.isoformat(timespec="seconds"),
+                    prefix + "_checked": stamp.isoformat(timespec="seconds"),
                     prefix + "_status": outcome,
                 },
             )
-            db.save([patch])
+            try:
+                db.save([patch])
+            except sqlite3.Error as exc:
+                events.append(
+                    LogEntry(
+                        source
+                        + ": could not save fetch results to the library database; this source stopped. "
+                        + str(exc),
+                        Severity.ERROR,
+                        source,
+                    )
+                )
+                break
             if source == "OpenCritic" and clients.quota:
                 clients.quota.completed(row)
             if i % 10 == 0:

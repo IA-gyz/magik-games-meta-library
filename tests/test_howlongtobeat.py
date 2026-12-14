@@ -149,6 +149,8 @@ class HLTBTests(unittest.TestCase):
             [hltb_item(), hltb_item(ident=124)],  # ambiguous
             [hltb_item(name="Portal 2 Deluxe")],  # edition
             [hltb_item(platform="PlayStation 4, Xbox One")],  # no PC entry
+            [hltb_item(platform=None)],  # platform field missing: not a PC listing
+            [hltb_item(platform="")],  # platform field empty: not a PC listing
             [hltb_item(game_type="dlc")],  # DLC entry for a game row
             [hltb_item(release="Apr 1, 2024")],  # release year differs
         )):

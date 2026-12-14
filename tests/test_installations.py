@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import tempfile
 import threading
@@ -8,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from installations import scan,vdf,decorate,command,validate,check_provider,LaunchError,ScanCancelled,lutris_path
+from installations import scan,vdf,decorate,command,validate,check_provider,LaunchError,ScanCancelled,lutris_path,windows_path
 from core import game,Database
 
 class InstallTests(unittest.TestCase):
@@ -111,5 +112,39 @@ class InstallTests(unittest.TestCase):
   r=game('Rockstar','gta5','GTA V',{})
   e={'key':'k','store':'Rockstar','id':'gta5','state':'Installed','provider':'Lutris','path':'/tmp'}
   self.assertEqual(decorate([r],{'entries':[e],'covered':['EA']},{'Rockstar|gta5':'k'})[0]['installation_status'],'Unknown')
+ def test_corrupt_previous_snapshot_does_not_crash(self):
+  self.steam()
+  for previous,noted in (({'entries':[{'nokey':1}]},True),({'entries':[None]},True),({'entries':[{'key':'k'}]},True),({'entries':'not-a-list'},False),({'entries':{'key':'k'}},False),('not-a-dict',False)):
+   with self.subTest(previous=previous):
+    snapshot=scan({},previous,home=self.home)
+   self.assertEqual([e['state'] for e in snapshot['entries']],['Installed'])
+   self.assertEqual(bool(snapshot['notes']),noted)
+ def test_permission_denied_install_directory_is_unavailable_not_missing(self):
+  root,manifest=self.steam()
+  common=root/'steamapps/common';os.chmod(common,0o600)
+  try:
+   e=scan({},home=self.home)['entries'][0]
+   self.assertEqual(e['state'],'Unavailable location')
+   self.assertEqual(e['detail'],'Could not access installation location')
+  finally:
+   os.chmod(common,0o700)
+ def test_incomplete_record_with_missing_files_keeps_the_context(self):
+  root,folder=self.heroic()
+  legendary=root/'legendaryConfig/legendary/installed.json'
+  data=json.loads(legendary.read_text());data['epic-id']['is_incomplete_install']=True
+  legendary.write_text(json.dumps(data))
+  folder.rmdir()
+  e=next(e for e in scan({},home=self.home)['entries'] if e['store']=='Epic')
+  self.assertEqual(e['state'],'Not detected')
+  self.assertIn('incomplete',e['detail'])
+ def test_windows_path_stays_inside_the_drive_mapping(self):
+  prefix=self.home/'prefix';(prefix/'dosdevices').mkdir(parents=True)
+  drive_c=prefix/'drive_c';(drive_c/'Games/Game').mkdir(parents=True)
+  (prefix/'dosdevices/c:').symlink_to(drive_c,target_is_directory=True)
+  self.assertEqual(windows_path(prefix,'C:\\Games\\Game'),(drive_c/'Games/Game').resolve())
+  outside=self.home/'outside';outside.mkdir()
+  (drive_c/'Games/leak').symlink_to(outside,target_is_directory=True)
+  self.assertIsNone(windows_path(prefix,'C:\\Games\\leak'))
+  self.assertIsNone(windows_path(prefix,'C:\\Games\\leak\\file.txt'))
 
 if __name__=='__main__':unittest.main()

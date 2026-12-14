@@ -14,7 +14,7 @@ from core import game
 from catalog_import import import_saved_library
 
 
-def page(title="Portal 2", platform="PC", score=95, user_platform="pc"):
+def page(title="Portal 2", platform="PC", score=95, user_platform="pc", release_date="2011-04-18"):
     product = dict(
         title=title,
         slug="portal-2",
@@ -24,7 +24,7 @@ def page(title="Portal 2", platform="PC", score=95, user_platform="pc"):
         platforms=[
             dict(
                 name=platform,
-                releaseDate="2011-04-18",
+                releaseDate=release_date,
                 criticScoreSummary=dict(
                     score=score, reviewCount=52, sentiment="Universal acclaim"
                 ),
@@ -88,6 +88,22 @@ class MetacriticTests(unittest.TestCase):
                 parse_page(page(), title, "portal-2")
         with self.assertRaises(ValueError):
             parse_page(page(), "Portal 2", "portal-2", "2024-01-01")
+
+    def test_unexpected_release_date_formats_skip_the_year_check(self):
+        # The year guard only fires when both sides lead with a four-digit
+        # year; display-format dates must skip it instead of raising
+        # ValueError from int() on text like "April".
+        for release, site_date in (
+            ("April 19, 2011", "2011-04-18"),
+            ("2011-04-19", "April 18, 2011"),
+            ("April 19, 2011", "April 18, 2011"),
+            ("", "2011-04-18"),
+        ):
+            with self.subTest(release=release, site_date=site_date):
+                data = parse_page(
+                    page(release_date=site_date), "Portal 2", "portal-2", release
+                )
+                self.assertEqual(data["score"], 95)
 
     def test_direct_score_survives_refresh_and_export_import(self):
         with tempfile.TemporaryDirectory() as root:

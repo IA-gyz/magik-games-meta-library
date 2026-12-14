@@ -97,7 +97,38 @@ class OpenCriticQuotaTests(unittest.TestCase):
             with self.quota.state() as state:
                 state['verification_pending'] = 1000
             self.quota.enqueue([{'store': 'Steam', 'id': '622'}])
-            self.assertIsNone(self.quota.snapshot()['queue_after'])
+            # A fresh marker no longer strands the queue: the deadline lands
+            # just after the verification TTL so the queue can retry.
+            self.assertEqual(self.quota.snapshot()['queue_after'], 1660)
+
+    def test_enqueue_after_buckets_recover_gets_a_fallback_deadline(self):
+        # Buckets can recover between a pause and this enqueue (a concurrent
+        # client observing fresh headers). The queue must still become due
+        # instead of being stranded without queue_after.
+        with patch('opencritic_quota.time.time', return_value=1000):
+            self.quota.observe(headers(1, 10))
+            with self.assertRaises(QuotaPaused):
+                self.quota.reserve()
+            self.quota.observe(headers(90, 60))
+            self.quota.enqueue([{'store': 'Steam', 'id': '620'}])
+            self.assertEqual(self.quota.snapshot()['queue_after'], 1060)
+        with patch('opencritic_quota.time.time', return_value=1061):
+            self.assertEqual(self.quota.take_ready(), [['Steam', '620']])
+
+    def test_enqueue_during_verification_retries_after_the_marker_ttl(self):
+        # A run paused by the verification marker used to strand the queue
+        # (queue_after=None). The deadline now lands just after the TTL, so
+        # the queue resumes once the marker can no longer block requests.
+        with patch('opencritic_quota.time.time', return_value=1000):
+            self.quota.observe(headers(1, 10))
+            with self.quota.state() as state:
+                state['verification_pending'] = 1000
+            self.quota.enqueue([{'store': 'Steam', 'id': '620'}])
+            self.assertEqual(self.quota.snapshot()['queue_after'], 1660)
+        with patch('opencritic_quota.time.time', return_value=1659):
+            self.assertFalse(self.quota.take_ready())
+        with patch('opencritic_quota.time.time', return_value=1661):
+            self.assertEqual(self.quota.take_ready(), [['Steam', '620']])
 
     def test_multiple_buckets_and_missing_reset_do_not_guess(self):
         self.quota.observe({**headers(90), 'x-rate-limit-rapid-free-plans-hard-limit-remaining': '2'})

@@ -613,6 +613,37 @@ class UiTests(unittest.TestCase):
             self.assertEqual(dialog.fields["steam_id"].text(), "76561198018049642")
         dialog.close()
 
+    def test_forget_session_receives_current_field_values(self):
+        seen = []
+        dialog = app.Sources(
+            {
+                "auth_dir": str(self.root / "auth"),
+                "ea_token": "manual",
+                "steam_id": "old",
+            },
+            self.w,
+        )
+        dialog.fields["ea_token"].setText("changed-in-dialog")
+        with patch(
+            "web_sessions.forget_session",
+            side_effect=lambda service, options: seen.append((service, options)),
+        ):
+            dialog.forget_session("EA")
+        # Forget must see the live dialog values merged over the options the
+        # dialog was opened with, exactly like the connect path does.
+        self.assertEqual(seen[0][0], "ea")
+        self.assertEqual(seen[0][1]["auth_dir"], str(self.root / "auth"))
+        self.assertEqual(seen[0][1]["ea_token"], "changed-in-dialog")
+        self.assertFalse(dialog.values()["ea_session_enabled"])
+        self.assertIn("removed", dialog.session_labels["EA"].text())
+        # End to end: the merged options still resolve the configured auth dir.
+        auth = self.root / "auth"
+        auth.mkdir()
+        (auth / "ea-cookies.json").write_text("{}")
+        dialog.forget_session("EA")
+        self.assertFalse((auth / "ea-cookies.json").exists())
+        dialog.close()
+
 
 if __name__ == "__main__":
     unittest.main()

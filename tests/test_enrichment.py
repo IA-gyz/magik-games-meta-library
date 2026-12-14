@@ -47,6 +47,29 @@ class EnrichmentTests(unittest.TestCase):
             with patch.dict(e.FETCHERS,GOG=lambda r:partial): e.run_enrichment(db,rows,Cancel(),lambda _:None,lambda:None)
             self.assertEqual([r['outcome'] for r in db.metadata_results()],['partial','deferred'])
             self.assertIn('product',next(r for r in db.rows() if r['id']=='1')['raw'])
+    def test_partial_404_scheduling_is_structured_not_textual(self):
+        from datetime import datetime, timedelta, timezone
+        rows=[game('GOG',1,'One',{}),game('GOG',2,'Two',{}),game('GOG',3,'Three',{})]
+        def partial(row, title, status, message):
+            return {**row, 'raw': {'product': {'title': title}}, '_metadata_warning': {'message': message, 'category': 'http', 'status': status}}
+        results=[partial(rows[0],'One',404,'Server refused'),      # structured 404, no '404' in text
+                 partial(rows[1],'Two',500,'HTTP 404'),             # text mentions 404, status does not
+                 partial(rows[2],'Three',None,'HTTP 404')]          # no status, text mentions 404
+        def fetch(row):
+            return next(r for r in results if r['id']==row['id'])
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Database(Path(tmp)/'db');db.save(rows)
+            with patch.dict(e.FETCHERS,GOG=fetch):
+                e.run_enrichment(db,rows,Cancel(),lambda _:None,lambda:None)
+            saved=db.metadata_results()
+        now=datetime.now(timezone.utc)
+        # Two minutes out: the structured 404 waits seven days; the entries
+        # whose reason text merely contains '404' retry after an hour.
+        self.assertEqual(e.select_candidates(rows,saved,now=now+timedelta(minutes=2)),([],3))
+        # Two hours out: only the structured 404 is still waiting.
+        candidates, postponed=e.select_candidates(rows,saved,now=now+timedelta(hours=2))
+        self.assertEqual(postponed,1)
+        self.assertEqual(sorted(r['id'] for r in candidates),['2','3'])
     def test_unknown_exception_redacts_message(self):
         self.assertEqual(e.safe_error(ValueError('secret token in request URL')),'ValueError while parsing metadata')
     def test_http_status_categorized(self):

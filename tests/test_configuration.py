@@ -72,6 +72,18 @@ class ConfigurationTests(unittest.TestCase):
         result["EA|1"]["args"].append("x")
         self.assertEqual(value, before)
 
+    def test_dropped_overrides_are_reported_to_callers(self):
+        dropped = []
+        result = normalize_overrides(
+            {"EA|1": {"program": "x"}, "Steam|2": [], "GOG|3": {"program": ""}},
+            dropped,
+        )
+        self.assertEqual(
+            result,
+            {"EA|1": {"program": "x", "args": [], "cwd": "", "env": {}}},
+        )
+        self.assertEqual(sorted(dropped), ["GOG|3", "Steam|2"])
+
     def test_invalid_override_is_reported_as_launch_error(self):
         for value in [
             None,

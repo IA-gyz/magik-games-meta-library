@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 import sys
@@ -26,7 +27,7 @@ class InstallTests(unittest.TestCase):
   return root,folder
  def lutris(self):
   root=self.home/'.local/share/lutris';root.mkdir(parents=True);folder=self.home/'Games/EA';folder.mkdir(parents=True)
-  with sqlite3.connect(root/'pga.db') as db:
+  with closing(sqlite3.connect(root/'pga.db')) as db, db:
    db.execute('CREATE TABLE games(id INTEGER,installed INTEGER,name TEXT,service TEXT,service_id TEXT,directory TEXT)')
    db.executemany('INSERT INTO games VALUES(?,?,?,?,?,?)',[(7,1,'EA game','ea_app','content-id',str(folder)),(8,1,'Custom game','lutris',None,str(folder)),(9,0,'Uninstalled','gog','unused',str(folder))])
   return root,folder

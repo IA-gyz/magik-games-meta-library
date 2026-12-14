@@ -3,6 +3,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -55,7 +56,7 @@ class BackupTests(unittest.TestCase):
 
     def test_invalid_source_keeps_current_and_no_recovery(self):
         invalid = Path(self.tmp.name) / 'invalid.db'
-        with sqlite3.connect(invalid) as connection:
+        with closing(sqlite3.connect(invalid)) as connection, connection:
             connection.execute('CREATE TABLE games (payload TEXT)')
         before = self.db.rows()
         with self.assertRaises(ValueError):

@@ -3,6 +3,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -56,6 +57,14 @@ def page(title="Portal 2", platform="PC", score=95, user_platform="pc"):
         + json.dumps(values)
         + "</script>"
     )
+
+
+def set_pause(db, payload):
+    with db.connect() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO local_state VALUES (?,?)",
+            ("metacritic_pause", payload),
+        )
 
 
 class MetacriticTests(unittest.TestCase):
@@ -117,3 +126,83 @@ class MetacriticTests(unittest.TestCase):
             run_metacritic(db, cancel, lambda _: None, lambda: None, fetch)
             self.assertEqual(len(calls), 1)
             self.assertEqual(db.rows()[0]["score"], 90)
+
+    def test_malformed_pause_state_does_not_abort_the_run(self):
+        with tempfile.TemporaryDirectory() as root:
+            db = Database(Path(root) / "games.sqlite")
+            db.save([game("Steam", "620", "Portal 2", {}, score=90)])
+            cancel = threading.Event()
+            calls = []
+
+            def fetch(url):
+                calls.append(url)
+                return page()
+
+            for payload in ("not json", "123", "null", '"garbage"'):
+                with self.subTest(payload=payload):
+                    set_pause(db, payload)
+                    events = run_metacritic(
+                        db, cancel, lambda _: None, lambda: None, fetch
+                    )
+                    self.assertFalse(
+                        any(
+                            "waiting after an access refusal" in e.text
+                            for e in events
+                        ),
+                        payload,
+                    )
+            self.assertTrue(calls)
+            self.assertEqual(db.rows()[0]["score"], 95)
+
+    def test_naive_pause_until_is_treated_as_utc(self):
+        with tempfile.TemporaryDirectory() as root:
+            db = Database(Path(root) / "games.sqlite")
+            db.save([game("Steam", "620", "Portal 2", {}, score=90)])
+            cancel = threading.Event()
+            calls = []
+            naive = (
+                datetime.now(timezone.utc) + timedelta(hours=1)
+            ).replace(tzinfo=None).isoformat()
+            set_pause(db, json.dumps(naive))
+            events = run_metacritic(
+                db, cancel, lambda _: None, lambda: None,
+                lambda url: calls.append(url),
+            )
+            self.assertTrue(
+                any("waiting after an access refusal" in e.text for e in events)
+            )
+            self.assertFalse(calls)
+
+    def test_null_raw_sections_do_not_abort_the_run(self):
+        with tempfile.TemporaryDirectory() as root:
+            db = Database(Path(root) / "games.sqlite")
+            with db.connect() as connection:
+                connection.execute(
+                    "INSERT OR REPLACE INTO games VALUES (?,?,?)",
+                    (
+                        "Steam",
+                        "620",
+                        json.dumps(
+                            {
+                                "store": "Steam",
+                                "id": "620",
+                                "title": "Portal 2",
+                                "active": True,
+                                "raw": {
+                                    "metacritic": None,
+                                    "metadata_matches": None,
+                                },
+                            }
+                        ),
+                    ),
+                )
+            cancel = threading.Event()
+            calls = []
+
+            def fetch(url):
+                calls.append(url)
+                return page()
+
+            run_metacritic(db, cancel, lambda _: None, lambda: None, fetch)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(db.rows()[0]["score"], 95)

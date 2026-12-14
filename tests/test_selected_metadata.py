@@ -83,3 +83,15 @@ class SelectedMetadataTests(unittest.TestCase):
         dialog.close()
         fetch.close()
         app.processEvents()
+
+    def test_review_ui_survives_null_raw_sections(self):
+        from PySide6.QtWidgets import QApplication
+        from metadata_review import MatchReview
+        app = QApplication.instance() or QApplication([])
+        row = {"store": "Steam", "id": "1", "title": "Portal 2",
+               "raw": {"metadata_matches": None, "extra_metadata": None}}
+        dialog = MatchReview(row)
+        self.assertEqual(dialog.values(), {})
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()

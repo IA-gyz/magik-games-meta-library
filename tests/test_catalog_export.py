@@ -49,6 +49,36 @@ class CatalogExportTests(unittest.TestCase):
         self.assertEqual(rows[0]["date_added"], "2020-01-02")
         self.assertEqual(rows[1]["playtime"], "0")
 
+    def test_csv_neutralises_formula_prefixes_and_json_is_untouched(self):
+        rows = [
+            {"store": "Steam", "id": "1", "title": "=cmd|calc"},
+            {"store": "Steam", "id": "2", "title": "+1"},
+            {"store": "Steam", "id": "3", "title": "-2"},
+            {"store": "Steam", "id": "4", "title": "@SUM(A1)"},
+            {"store": "Steam", "id": "5", "title": "\t=1"},
+            {"store": "Steam", "id": "6", "title": "normal"},
+            {"store": "Steam", "id": "7", "score": -5},
+        ]
+        expected_titles = [
+            "'=cmd|calc", "'+1", "'-2", "'@SUM(A1)", "'\t=1", "normal", "",
+        ]
+        export_catalog(self.path, rows, "csv")
+        with self.path.open(newline="") as stream:
+            exported = list(csv.DictReader(stream))
+        self.assertEqual([row["title"] for row in exported], expected_titles)
+        self.assertEqual(exported[6]["score"], "-5")
+        export_catalog(self.path, rows, "csv", scope="names")
+        with self.path.open(newline="") as stream:
+            exported = list(csv.DictReader(stream))
+        self.assertEqual([row["title"] for row in exported], expected_titles)
+        export_catalog(self.path, rows)
+        payload = json.loads(self.path.read_text())["games"]
+        self.assertEqual(
+            [row["title"] for row in payload[:6]],
+            ["=cmd|calc", "+1", "-2", "@SUM(A1)", "\t=1", "normal"],
+        )
+        self.assertEqual(payload[6]["score"], -5)
+
     def test_names_only_json_lists_titles_in_order_without_games(self):
         export_catalog(self.path, self.rows, scope="names")
         payload = json.loads(self.path.read_text())

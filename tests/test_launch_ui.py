@@ -128,6 +128,9 @@ class LaunchUiTests(unittest.TestCase):
             def exec(self):
                 return True
 
+            def deleteLater(self):
+                pass
+
             def values(self):
                 return {"steam_key": "dummy-key"}
 
@@ -216,6 +219,9 @@ class LaunchUiTests(unittest.TestCase):
             def exec(self):
                 return True
 
+            def deleteLater(self):
+                pass
+
         with patch.object(app, "LaunchOverride", Dialog):
             self.w.launch_setup()
             settle(self.w)
@@ -233,7 +239,8 @@ class LaunchUiTests(unittest.TestCase):
         from PySide6.QtCore import QProcessEnvironment
 
         with patch("launch_service.QProcess") as process:
-            process.return_value.startDetached.return_value = (True, 99)
+            # The instance API returns a plain bool, not a (bool, pid) tuple.
+            process.return_value.startDetached.return_value = True
             Launches(self.root / "log").launch(
                 self.entry,
                 {},

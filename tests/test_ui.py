@@ -77,6 +77,9 @@ class UiTests(unittest.TestCase):
             def exec(self):
                 return True
 
+            def deleteLater(self):
+                pass
+
             def values(self):
                 return {
                     "steam_key": "dummy-steam",
@@ -224,6 +227,76 @@ class UiTests(unittest.TestCase):
             dialog = app.Sources(self.w.options, self.w)
             dialog.close()
 
+    def test_unreadable_launch_overrides_warn_at_startup(self):
+        import json
+
+        self.w.close()
+        self.w.settings.setValue(
+            "launch_overrides",
+            json.dumps(
+                {
+                    "Steam|1": {"program": ""},
+                    "Epic|9": {"args": "not a list"},
+                    "GOG|3": {"program": "/valid/script"},
+                }
+            ),
+        )
+        self.w.settings.sync()
+        self.w = settle(app.Window())
+        self.assertEqual(
+            self.w.launch_overrides,
+            {"GOG|3": {"program": "/valid/script", "args": [], "cwd": "", "env": {}}},
+        )
+        self.assertEqual(sorted(self.w.dropped_overrides), ["Epic|9", "Steam|1"])
+        warnings = [
+            line for line in self.w.status.lines if "launch setups could not be read" in line
+        ]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("Epic|9, Steam|1", warnings[0])
+
+    def test_search_typing_is_debounced(self):
+        import time
+
+        self.assertTrue(self.w.search_debounce.isSingleShot())
+        self.assertEqual(self.w.search_debounce.interval(), 200)
+        self.w.search.setText("Alpha")
+        self.assertEqual(self.w.proxy.rowCount(), 2)
+        deadline = time.monotonic() + 3
+        while self.w.proxy.rowCount() != 1 and time.monotonic() < deadline:
+            self.q.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(self.w.proxy.rowCount(), 1)
+
+    def test_settings_file_is_locked_at_startup(self):
+        path = Path(self.w.settings.fileName())
+        path.write_text("[General]\n")
+        path.chmod(0o644)
+        self.w.close()
+        self.w = settle(app.Window())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_settings_file_stays_owner_only_after_options_save(self):
+        class Dialog:
+            def __init__(self, *args):
+                pass
+
+            def exec(self):
+                return True
+
+            def deleteLater(self):
+                pass
+
+            def values(self):
+                return {"steam_key": "dummy"}
+
+        path = Path(self.w.settings.fileName())
+        path.unlink(missing_ok=True)
+        with patch.object(app, "Sources", Dialog):
+            self.w.sources()
+        self.q.processEvents()
+        self.assertTrue(path.exists())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
     def test_export_uses_visible_rows_in_display_order(self):
         import json
 
@@ -241,6 +314,8 @@ class UiTests(unittest.TestCase):
             ["Beta", "Alpha"],
         )
         self.w.search.setText("Alpha")
+        # Search typing is debounced; apply explicitly so the export is deterministic.
+        self.w.apply_filters()
         with patch.object(
             app.QFileDialog,
             "getSaveFileName",

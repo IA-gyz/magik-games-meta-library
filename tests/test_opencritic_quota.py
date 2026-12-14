@@ -53,6 +53,52 @@ class OpenCriticQuotaTests(unittest.TestCase):
             self.quota.reserve()
             self.assertEqual(self.quota.snapshot()['buckets']['x-ratelimit-requests']['remaining'], 99)
 
+    def test_verification_marker_expires_after_ttl(self):
+        with patch('opencritic_quota.time.time', return_value=1000):
+            self.quota.observe(headers(2, 10))
+            with self.quota.state() as state:
+                state['verification_pending'] = 421
+        with patch('opencritic_quota.time.time', return_value=1020):
+            # 599 s old: still within the TTL, so it must hold the request.
+            with self.assertRaisesRegex(QuotaPaused, 'fresh quota headers'):
+                self.quota.reserve()
+            # 601 s old: expired. A crash between setting the marker and
+            # observing headers must not block the quota forever.
+            with self.quota.state() as state:
+                state['verification_pending'] = 419
+            self.quota.reserve()
+        state = self.quota.snapshot()
+        self.assertEqual(state['verification_pending'], 1020)
+        self.assertEqual(state['buckets']['x-ratelimit-requests']['remaining'], 1)
+
+    def test_legacy_boolean_and_broken_markers_do_not_block(self):
+        for index, marker in enumerate((True, 'broken')):
+            with self.subTest(marker=marker):
+                quota = Quota({**self.options, 'opencritic_api_key': 'marker-' + str(index)})
+                with patch('opencritic_quota.time.time', return_value=1000):
+                    quota.observe(headers(2, 10))
+                    with quota.state() as state:
+                        state['verification_pending'] = marker
+                with patch('opencritic_quota.time.time', return_value=1020):
+                    quota.reserve()
+                saved = quota.snapshot()['verification_pending']
+                self.assertNotIsInstance(saved, bool)
+                self.assertEqual(saved, 1020)
+
+    def test_enqueue_respects_fresh_but_not_stale_verification_marker(self):
+        with patch('opencritic_quota.time.time', return_value=1000):
+            self.quota.observe(headers(1, 10))
+            self.quota.enqueue([{'store': 'Steam', 'id': '620'}])
+            self.assertEqual(self.quota.snapshot()['queue_after'], 1015)
+            with self.quota.state() as state:
+                state['verification_pending'] = 1000 - 3600
+            self.quota.enqueue([{'store': 'Steam', 'id': '621'}])
+            self.assertEqual(self.quota.snapshot()['queue_after'], 1015)
+            with self.quota.state() as state:
+                state['verification_pending'] = 1000
+            self.quota.enqueue([{'store': 'Steam', 'id': '622'}])
+            self.assertIsNone(self.quota.snapshot()['queue_after'])
+
     def test_multiple_buckets_and_missing_reset_do_not_guess(self):
         self.quota.observe({**headers(90), 'x-rate-limit-rapid-free-plans-hard-limit-remaining': '2'})
         with self.assertRaises(QuotaPaused):

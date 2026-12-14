@@ -1,13 +1,19 @@
+import hashlib
+import json
 import sys
+import sqlite3
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from extra_metadata import Clients, run_extra, exact_match, steam_id
 from extra_schema import SOURCES
 from connector_io import FetchError, Cancelled
+from contracts import Severity
 from core import game
 from storage import Database
 from catalog_import import import_saved_library
@@ -33,6 +39,17 @@ class ExtraTests(unittest.TestCase):
         return run_extra(
             self.db, settings, self.cancel, lambda _: None, lambda: None, call
         )
+
+    def set_state(self, name, payload):
+        with self.db.connect() as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO local_state VALUES (?,?)", (name, payload)
+            )
+
+    @staticmethod
+    def proton_fingerprint():
+        # ProtonDB needs no credentials, so its pause fingerprint hashes "[]".
+        return hashlib.sha256(json.dumps([]).encode()).hexdigest()
 
     def test_exact_matching_rejects_ambiguity_editions_console_and_year(self):
         row = game("Steam", "620", "Portal 2", {}, release="2011-04-19")
@@ -291,6 +308,148 @@ class ExtraTests(unittest.TestCase):
         self.run_source(options("ProtonDB"), call)
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.db.rows()[0]["proton_tier"], "gold")
+
+    def test_malformed_pause_state_does_not_abort_the_run(self):
+        self.db.save([game("Steam", "620", "Portal 2", {})])
+        calls = []
+
+        def call(url, **kwargs):
+            calls.append(url)
+            return {"tier": "gold", "total": 3}
+
+        fingerprint = self.proton_fingerprint()
+        for payload in (
+            "not json",
+            "123",
+            "null",
+            "[1, 2]",
+            json.dumps({"credentials": fingerprint, "until": "garbage"}),
+            json.dumps({"credentials": fingerprint}),
+            json.dumps({"credentials": fingerprint, "until": None}),
+        ):
+            with self.subTest(payload=payload):
+                self.set_state("extra_pause|ProtonDB", payload)
+                events = self.run_source(options("ProtonDB"), call)
+                self.assertFalse(
+                    any(
+                        "waiting after a previous service error" in e.text
+                        for e in events
+                    ),
+                    payload,
+                )
+        self.assertTrue(calls)
+        self.assertEqual(self.db.rows()[0]["proton_tier"], "gold")
+        # A valid future pause with the current fingerprint still holds the source.
+        future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        self.set_state(
+            "extra_pause|ProtonDB",
+            json.dumps({"credentials": fingerprint, "until": future}),
+        )
+        events = self.run_source(options("ProtonDB"), call)
+        self.assertTrue(
+            any("waiting after a previous service error" in e.text for e in events)
+        )
+
+    def test_naive_pause_until_is_treated_as_utc(self):
+        self.db.save([game("Steam", "620", "Portal 2", {})])
+        calls = []
+        naive = (
+            datetime.now(timezone.utc) + timedelta(hours=1)
+        ).replace(tzinfo=None).isoformat()
+        self.set_state(
+            "extra_pause|ProtonDB",
+            json.dumps({"credentials": self.proton_fingerprint(), "until": naive}),
+        )
+        events = self.run_source(
+            options("ProtonDB"), lambda *a, **k: calls.append(a)
+        )
+        self.assertTrue(
+            any("waiting after a previous service error" in e.text for e in events)
+        )
+        self.assertFalse(calls)
+
+    def test_null_raw_sections_do_not_abort_the_run(self):
+        with self.db.connect() as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO games VALUES (?,?,?)",
+                (
+                    "Steam",
+                    "620",
+                    json.dumps(
+                        {
+                            "store": "Steam",
+                            "id": "620",
+                            "title": "Portal 2",
+                            "active": True,
+                            "raw": {"metadata_matches": None, "extra_metadata": None},
+                        }
+                    ),
+                ),
+            )
+        calls = []
+
+        def call(url, **kwargs):
+            calls.append(url)
+            return {"tier": "gold", "total": 3}
+
+        self.run_source(options("ProtonDB"), call)
+        self.assertTrue(calls)
+        row = self.db.rows()[0]
+        self.assertEqual(row["proton_tier"], "gold")
+        self.assertEqual(row["protondb_status"], "Saved")
+
+    def test_database_save_failure_stops_the_source_without_crashing(self):
+        self.db.save([game("Steam", "620", "Portal 2", {})])
+        calls = []
+
+        def call(url, **kwargs):
+            calls.append(url)
+            return {"tier": "gold", "total": 3}
+
+        with patch.object(
+            self.db,
+            "save",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            events = self.run_source(options("ProtonDB"), call)
+        self.assertTrue(
+            any(
+                e.severity == Severity.ERROR and "could not save" in e.text
+                for e in events
+            )
+        )
+        self.assertIsNone(self.db.rows()[0]["proton_tier"])
+
+    def test_replayed_cached_failure_does_not_count_toward_the_stop_threshold(self):
+        # ProtonDB queries by Steam app ID, so each entry needs an IGDB
+        # mapping; all three entries then share one cache key (same ID, title
+        # and release). One real failure used to be replayed into three
+        # consecutive failures, pausing the source for a day.
+        mapping = {"extra_metadata": {"IGDB": {"steam_id": "620", "matched_title": "Portal 2"}}}
+        for ident in ("1", "2", "3"):
+            self.db.save(
+                [game("GOG", ident, "Portal 2", mapping, release="2011-04-19")]
+            )
+        calls = []
+
+        def call(url, **kwargs):
+            calls.append(url)
+            raise FetchError("HTTP 500", status=500)
+
+        events = self.run_source(options("ProtonDB"), call)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(
+            any("paused after a service error" in e.text for e in events)
+        )
+        with self.db.connect() as connection:
+            pause = connection.execute(
+                "SELECT payload FROM local_state WHERE name='extra_pause|ProtonDB'"
+            ).fetchone()
+        self.assertIsNone(pause)
+        rows = self.db.rows()
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(r["protondb_status"] == "HTTP 500" for r in rows))
+        self.assertTrue(any("3 unavailable" in e.text for e in events))
 
     def test_settings_fields_and_reveal_controls(self):
         from PySide6.QtWidgets import QApplication, QTabWidget, QLineEdit

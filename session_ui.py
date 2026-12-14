@@ -98,7 +98,10 @@ class ConnectSession(QDialog):
                     else url.toString()
                 )
                 if target != url.toString():
-                    QTimer.singleShot(0, lambda: page.setUrl(QUrl(target)))
+                    # done() deletes the page; a redirect scheduled just
+                    # before closing must not touch it afterwards. cleaned
+                    # is a plain Python attribute, safe even after teardown.
+                    QTimer.singleShot(0, lambda: None if self.cleaned else page.setUrl(QUrl(target)))
                     return False
                 return super().acceptNavigationRequest(
                     url, navigation_type, is_main_frame

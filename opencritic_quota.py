@@ -173,14 +173,29 @@ class Quota:
             existing.extend((r['store'], str(r['id'])) for r in rows)
             state['queue'] = [list(v) for v in dict.fromkeys(existing)]
             buckets = list(state.get('buckets', {}).values())
-            if for_budget and buckets and all(b.get('remaining', 0) >= RESERVE + 2 for b in buckets) and not verification_pending(state, now):
-                state['queue_after'] = max(now + 60, state.get('blocked_until', 0))
-                return
             blocked = [b for b in buckets if b.get('remaining', 0) < RESERVE + 2]
             resets = [b.get('reset_at') for b in blocked]
             if state.get('blocked_until', 0) > now:
                 resets.append(state['blocked_until'])
-            state['queue_after'] = max(resets) if resets and all(resets) and not verification_pending(state, now) else None
+            if blocked and any(reset is None for reset in resets):
+                # A blocked bucket without a reported reset: wait for fresh
+                # quota information instead of guessing a deadline.
+                state['queue_after'] = None
+            elif verification_pending(state, now):
+                # Requests stay blocked until fresh headers arrive or the
+                # verification marker expires; retry just after that instead
+                # of leaving the queue without a deadline forever.
+                state['queue_after'] = now + VERIFY_TTL_SECONDS + 60
+            elif resets:
+                state['queue_after'] = max(resets)
+            elif for_budget and not buckets:
+                # A budget stop needs observed quota before scheduling a continuation.
+                state['queue_after'] = None
+            else:
+                # Buckets recovered (or the block lifted) between the pause and
+                # this call, so nothing is left to wait for; the queue becomes
+                # due shortly instead of never.
+                state['queue_after'] = max(now + 60, state.get('blocked_until', 0))
 
     def completed(self, row):
         with self.state() as state:

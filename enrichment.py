@@ -27,7 +27,9 @@ def next_retry(result):
     if result.get('retry_after'):return result['retry_after']
     outcome=result.get('outcome')
     if outcome=='enriched':return None
-    delay=RETRY_UNAVAILABLE_SECONDS if outcome=='unavailable' or (outcome=='partial' and '404' in result.get('reason','')) else (RETRY_DEFERRED_SECONDS if outcome=='deferred' else RETRY_FAILED_SECONDS)
+    # 'permanent' is carried as a structured flag from the warning's HTTP
+    # status; reason text is never parsed for scheduling.
+    delay=RETRY_UNAVAILABLE_SECONDS if outcome=='unavailable' or (outcome=='partial' and result.get('permanent')) else (RETRY_DEFERRED_SECONDS if outcome=='deferred' else RETRY_FAILED_SECONDS)
     try:
         when=datetime.fromisoformat(result['time'])
         if when.tzinfo is None:when=when.replace(tzinfo=timezone.utc)
@@ -74,7 +76,7 @@ def run_enrichment(db,candidates,cancel,progress,changed,options=None):
     for warning in warnings:progress(warning)
     for i,row in enumerate(candidates):
         if cancel.is_set(): raise Cancelled()
-        store=row['store']; outcome='enriched'; reason='Game details saved. The store may not provide every field.'
+        store=row['store']; outcome='enriched'; reason='Game details saved. The store may not provide every field.'; permanent=False
         if store in blocked:
             outcome='deferred'; reason=blocked[store]
         else:
@@ -85,6 +87,8 @@ def run_enrichment(db,candidates,cancel,progress,changed,options=None):
                 db.save([enriched])
                 if warning:
                     outcome='partial'; reason=('Basic GOG details saved. Additional details could not be loaded: ' if store=='GOG' else 'Saved Heroic details were kept. Additional Epic details could not be loaded: ')+warning['message']
+                    # A 404 here means "not available", not a transient failure.
+                    permanent=warning.get('status')==404
                     category=warning['category']
                     if category=='rate_limit' or warning.get('status') in [401,403]: blocked[store]=reason
                     if category in ['temporary','http']:
@@ -103,8 +107,8 @@ def run_enrichment(db,candidates,cancel,progress,changed,options=None):
                         blocked[store]='Requests to this store were paused: '+reason
                 else: consecutive[store]=0
             if cancel.wait(PACE_SECONDS):
-                db.metadata_result(row,outcome,reason,next_retry({'outcome':outcome,'reason':reason,'time':datetime.now(timezone.utc).isoformat()})); raise Cancelled()
-        db.metadata_result(row,outcome,reason,next_retry({'outcome':outcome,'reason':reason,'time':datetime.now(timezone.utc).isoformat()})); counters[store][outcome]+=1
+                db.metadata_result(row,outcome,reason,next_retry({'outcome':outcome,'reason':reason,'time':datetime.now(timezone.utc).isoformat(),'permanent':permanent})); raise Cancelled()
+        db.metadata_result(row,outcome,reason,next_retry({'outcome':outcome,'reason':reason,'time':datetime.now(timezone.utc).isoformat(),'permanent':permanent})); counters[store][outcome]+=1
         if i%10==0: changed()
     changed()
     events=[]

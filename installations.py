@@ -84,14 +84,22 @@ def classify(entry):
     path=entry.get('path')
     if not path:return 'Unknown','Provider did not record an installation path'
     p=Path(path)
+    # Path.exists() also reports False when access is denied; os.stat keeps
+    # "cannot look" distinct from "files are missing".
     try:
-        if p.exists():
-            if not entry.get('complete',True):return 'Incomplete','Manager reports an incomplete installation'
-            return 'Installed','The launcher lists this game, and its installation folder exists.'
-        base=Path(entry.get('library_root') or anchor(p))
-        if not base.exists():return 'Unavailable location','Installation location or drive is unavailable'
-        return 'Not detected','Installation record exists, but its files are missing'
-    except OSError:return 'Unavailable location','Could not access installation location'
+        os.stat(p)
+        exists=True
+    except PermissionError:
+        return 'Unavailable location','Could not access installation location'
+    except OSError:
+        exists=False
+    if exists:
+        if not entry.get('complete',True):return 'Incomplete','Manager reports an incomplete installation'
+        return 'Installed','The launcher lists this game, and its installation folder exists.'
+    base=Path(entry.get('library_root') or anchor(p))
+    if not base.exists():return 'Unavailable location','Installation location or drive is unavailable'
+    if not entry.get('complete',True):return 'Not detected','The manager reported this installation incomplete, and its files are missing'
+    return 'Not detected','Installation record exists, but its files are missing'
 
 def lutris_path(info):
     path=info.get('directory')
@@ -115,12 +123,15 @@ def windows_path(prefix,value):
     if not base.exists():
         if drive!='c:':return None
         base=prefix/'drive_c'
-    current=base.resolve()
+    root=base.resolve();current=root
     for part in filter(None,parts):
         target=current/part
         if not target.exists() and current.is_dir():
             found=next((p for p in current.iterdir() if p.name.casefold()==part.casefold()),None)
             if found:target=found
+        # A symlink inside the prefix must not point outside the drive
+        # mapping; resolving each step keeps the walk contained.
+        if not target.resolve().is_relative_to(root):return None
         current=target
     return current
 
@@ -207,8 +218,13 @@ def prefix_records(options,check,notes):
     return entries,scopes
 
 def scan(options,previous=None,cancel=None,progress=lambda _:None,home=None):
-    previous=previous or {};old={e['key']:e for e in previous.get('entries',[])}
+    previous=previous if isinstance(previous,dict) else {}
+    old_records=previous.get('entries')
+    # A corrupt or hand-edited snapshot must not crash the scan; keep only
+    # the records the merge below can actually use.
+    old={r['key']:r for r in old_records if isinstance(r,dict) and isinstance(r.get('key'),str) and isinstance(r.get('scope'),str)} if isinstance(old_records,list) else {}
     entries=[];scopes={};covered=set();notes=[];steam_libraries=set()
+    if isinstance(old_records,list) and len(old)!=len(old_records):notes.append('Some records in the previous installation snapshot were unreadable and ignored.')
     def check():
         if cancel and cancel.is_set():raise ScanCancelled()
     def scope_id(provider,root):return provider+'|'+str(root)

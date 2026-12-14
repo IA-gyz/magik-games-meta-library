@@ -234,7 +234,9 @@ class Sources(QDialog):
     def forget_session(self, store):
         from web_sessions import forget_session
 
-        forget_session("ea" if store == "EA" else "steam", self.source_options)
+        # Merge current field values so a changed auth directory is honoured,
+        # exactly like the connect path above.
+        forget_session("ea" if store == "EA" else "steam", {**self.source_options, **self.values()})
         self.session_toggles[
             "ea_session_enabled" if store == "EA" else "steam_dates_enabled"
         ].setChecked(False)

@@ -524,8 +524,10 @@ class Clients:
                 continue
             if str(item.get("game_type") or "game").casefold() != wanted_type:
                 continue
+            # Only entries the site lists for PC count; a missing or
+            # unexpected platform field is not a PC listing.
             platforms = item.get("profile_platform")
-            if isinstance(platforms, str) and platforms and "pc" not in platforms.casefold():
+            if not (isinstance(platforms, str) and "pc" in platforms.casefold()):
                 continue
             release = item.get("release_world")
             year = (

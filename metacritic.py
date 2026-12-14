@@ -104,11 +104,14 @@ def parse_page(html, title, slug, release=None):
             raise ValueError("No verified PC entry; console scores were not used.")
         pc = platforms[0]
         # Do not silently match a same-name re-release from a different year.
-        if release and re.match(r"^\d{4}", str(release)) and pc.get("releaseDate"):
-            if abs(int(str(release)[:4]) - int(pc["releaseDate"][:4])) > 1:
-                raise ValueError(
-                    "Release year differs; this title needs a manual match."
-                )
+        # Both sides must lead with a four-digit year; an unexpected format
+        # skips the check instead of failing the whole row.
+        local_year = re.match(r"\d{4}", str(release or ""))
+        site_year = re.match(r"\d{4}", str(pc.get("releaseDate") or ""))
+        if local_year and site_year and abs(int(local_year.group()) - int(site_year.group())) > 1:
+            raise ValueError(
+                "Release year differs; this title needs a manual match."
+            )
         critic = pc.get("criticScoreSummary") or {}
         score = critic.get("score")
         if (
